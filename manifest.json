@@ -1,0 +1,736 @@
+import { useState, useCallback, useEffect } from "react";
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+function getAgeInMonths(birthDateStr) {
+  const birth = new Date(birthDateStr);
+  const now = new Date();
+  const months =
+    (now.getFullYear() - birth.getFullYear()) * 12 +
+    (now.getMonth() - birth.getMonth());
+  const days = now.getDate() - birth.getDate();
+  return Math.max(0, months + (days < 0 ? -1 : 0));
+}
+
+function getAgeLabel(months) {
+  if (months < 12) return `${months} month${months !== 1 ? "s" : ""}`;
+  const y = Math.floor(months / 12);
+  const m = months % 12;
+  return m === 0 ? `${y} year${y > 1 ? "s" : ""}` : `${y}y ${m}mo`;
+}
+
+function getNutritionalProfile(months) {
+  if (months < 8) {
+    return {
+      calories: "~750–900 kcal/day (formula/breast milk primary, solids supplemental)",
+      texture: "Smooth purees only — single-ingredient then simple combinations",
+      keyNutrients: "Iron-fortified cereals, vitamin C, omega-3s, vitamin D",
+      portionNote: "1–4 tbsp per meal, 1–2 solid meals/day",
+      avoidList: "Honey, cow's milk as main drink, added salt/sugar, all lumps and choking hazards",
+    };
+  } else if (months < 12) {
+    return {
+      calories: "~800–1,000 kcal/day (formula/breast milk + solids)",
+      texture: "Soft finger foods, mashed with lumps, dissolvable puffs",
+      keyNutrients: "Iron, zinc, omega-3s, vitamin D, healthy fats",
+      portionNote: "2–4 tbsp per meal, 2–3 solid meals + 1–2 snacks/day",
+      avoidList: "Honey, cow's milk as main drink, added salt/sugar, hard/round/sticky choking hazards",
+    };
+  } else if (months < 18) {
+    return {
+      calories: "~1,000 kcal/day",
+      texture: "Soft finger foods, minced/mashed, small soft chunks — exploring all textures",
+      keyNutrients: "Iron, calcium, vitamin C, healthy fats",
+      portionNote: "¼–½ cup per serving, 3 meals + 2 snacks/day",
+      avoidList: "Honey (under 12mo), whole nuts, raw hard veggies, added sugar/salt",
+    };
+  } else if (months < 24) {
+    return {
+      calories: "~1,000–1,200 kcal/day",
+      texture: "Chopped soft foods, most family foods adapted to small pieces",
+      keyNutrients: "Iron, calcium, vitamin D, fiber",
+      portionNote: "½ cup per serving, 3 meals + 2 snacks/day",
+      avoidList: "Whole nuts, popcorn, sticky foods, added sugar/salt",
+    };
+  } else {
+    return {
+      calories: "~1,200–1,400 kcal/day",
+      texture: "Most family foods, age-appropriate pieces",
+      keyNutrients: "Balanced macros, calcium, iron, fiber",
+      portionNote: "½–¾ cup per serving, 3 meals + 2 snacks/day",
+      avoidList: "Whole nuts until 4+, high-sodium processed foods",
+    };
+  }
+}
+
+const CHILD_COLORS = ["#C44B4B", "#2E7D5E", "#1D4E8F", "#7B3FA8", "#B5610A"];
+const CHILD_EMOJIS = ["🥕", "🌿", "🫐", "🍇", "🍊"];
+
+const DEFAULT_CHILDREN = [
+  { id: "1", name: "Your son", birthDate: "2025-07-09", gender: "boy", colorIdx: 0 },
+];
+
+const LOADING_MESSAGES = [
+  "Consulting baby nutrition science…",
+  "Planning pre-preppable meals…",
+  "Balancing tastes and textures…",
+  "Minimizing food waste…",
+  "Building a colorful plate…",
+];
+
+async function callClaude(body) {
+  const response = await fetch("/api/claude", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return response.json();
+}
+
+// ─── Child Form Modal ────────────────────────────────────────────────────────
+
+function ChildForm({ existing, onSave, onCancel, onDelete, usedColorIdxs }) {
+  const [name, setName] = useState(existing?.name || "");
+  const [birthDate, setBirthDate] = useState(existing?.birthDate || "");
+  const [gender, setGender] = useState(existing?.gender || "");
+  const [colorIdx, setColorIdx] = useState(existing?.colorIdx ?? CHILD_COLORS.findIndex((_, i) => !usedColorIdxs.includes(i)));
+  const isEdit = !!existing;
+
+  const valid = name.trim() && birthDate && gender;
+
+  return (
+    <div style={{
+      position: "fixed", inset: 0, background: "rgba(44,24,16,0.55)",
+      zIndex: 100, display: "flex", alignItems: "flex-end", justifyContent: "center",
+    }}
+      onClick={onCancel}
+    >
+      <div
+        style={{
+          background: "#FFFBF5", borderRadius: "20px 20px 0 0", padding: "28px 24px 40px",
+          width: "100%", maxWidth: "500px", boxSizing: "border-box",
+        }}
+        onClick={e => e.stopPropagation()}
+      >
+        <div style={{ fontFamily: "Georgia, serif", fontWeight: "700", fontSize: "20px", marginBottom: "20px", color: "#2C1810" }}>
+          {isEdit ? "Edit child" : "Add a child"}
+        </div>
+
+        <label style={labelStyle}>Name</label>
+        <input
+          value={name}
+          onChange={e => setName(e.target.value)}
+          placeholder="e.g. Lily"
+          style={inputStyle}
+        />
+
+        <label style={labelStyle}>Birthday</label>
+        <input
+          type="date"
+          value={birthDate}
+          onChange={e => setBirthDate(e.target.value)}
+          style={inputStyle}
+        />
+
+        <label style={labelStyle}>Gender</label>
+        <div style={{ display: "flex", gap: "10px", marginBottom: "18px" }}>
+          {["boy", "girl", "prefer not to say"].map(g => (
+            <button
+              key={g}
+              onClick={() => setGender(g)}
+              style={{
+                flex: 1, padding: "9px 4px", borderRadius: "8px",
+                border: `2px solid ${gender === g ? CHILD_COLORS[colorIdx] : "#E8D5C0"}`,
+                background: gender === g ? CHILD_COLORS[colorIdx] + "18" : "white",
+                fontFamily: "system-ui", fontSize: "13px", fontWeight: "600",
+                color: gender === g ? CHILD_COLORS[colorIdx] : "#7C5C3E",
+                cursor: "pointer", textTransform: "capitalize",
+                WebkitTapHighlightColor: "transparent",
+              }}
+            >
+              {g === "prefer not to say" ? "—" : g}
+            </button>
+          ))}
+        </div>
+
+        <label style={labelStyle}>Color</label>
+        <div style={{ display: "flex", gap: "10px", marginBottom: "24px" }}>
+          {CHILD_COLORS.map((c, i) => (
+            <button
+              key={i}
+              onClick={() => setColorIdx(i)}
+              style={{
+                width: "36px", height: "36px", borderRadius: "50%",
+                background: c, border: colorIdx === i ? `3px solid #2C1810` : "3px solid transparent",
+                cursor: "pointer", WebkitTapHighlightColor: "transparent",
+                flexShrink: 0,
+              }}
+            />
+          ))}
+        </div>
+
+        <div style={{ display: "flex", gap: "10px" }}>
+          <button onClick={onCancel} style={{ ...btnStyle("white", "#C44B4B"), flex: 1 }}>Cancel</button>
+          {isEdit && (
+            <button
+              onClick={() => onDelete(existing.id)}
+              style={{ ...btnStyle("#FFF1F1", "#9B1C1C"), border: "1.5px solid #FCA5A5" }}
+            >
+              Remove
+            </button>
+          )}
+          <button
+            onClick={() => valid && onSave({ name: name.trim(), birthDate, gender, colorIdx })}
+            disabled={!valid}
+            style={{
+              ...btnStyle(valid ? CHILD_COLORS[colorIdx] : "#D4A89A", "white"),
+              flex: 1, border: "none",
+            }}
+          >
+            {isEdit ? "Save" : "Add child"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Main App ────────────────────────────────────────────────────────────────
+
+export default function BabyMealPlanner() {
+  const [children, setChildren] = useState(() => {
+    try {
+      const stored = localStorage.getItem("lb_children");
+      return stored ? JSON.parse(stored) : DEFAULT_CHILDREN;
+    } catch { return DEFAULT_CHILDREN; }
+  });
+  const [activeChildId, setActiveChildId] = useState(() => {
+    return localStorage.getItem("lb_activeChild") || "1";
+  });
+  const [showForm, setShowForm] = useState(false);
+  const [editingChild, setEditingChild] = useState(null);
+
+  const [weekOffset, setWeekOffset] = useState(0);
+  const [menus, setMenus] = useState({}); // keyed by childId
+  const [loading, setLoading] = useState(false);
+  const [loadingMsg, setLoadingMsg] = useState("");
+  const [error, setError] = useState(null);
+  const [activeDay, setActiveDay] = useState(null);
+  const [prepTips, setPrepTips] = useState({});
+  const [loadingPrep, setLoadingPrep] = useState(false);
+
+  const child = children.find(c => c.id === activeChildId) || children[0];
+  const ageMonths = child ? getAgeInMonths(child.birthDate) : 0;
+  const profile = getNutritionalProfile(ageMonths);
+  const accent = child ? CHILD_COLORS[child.colorIdx ?? 0] : "#C44B4B";
+  const menu = menus[activeChildId] || null;
+
+  // Persist children
+  useEffect(() => {
+    localStorage.setItem("lb_children", JSON.stringify(children));
+  }, [children]);
+  useEffect(() => {
+    if (activeChildId) localStorage.setItem("lb_activeChild", activeChildId);
+  }, [activeChildId]);
+
+  const switchChild = (id) => {
+    setActiveChildId(id);
+    setActiveDay(null);
+    setPrepTips({});
+    setError(null);
+  };
+
+  const saveChild = (data) => {
+    if (editingChild) {
+      setChildren(prev => prev.map(c => c.id === editingChild.id ? { ...c, ...data } : c));
+    } else {
+      const id = Date.now().toString();
+      setChildren(prev => [...prev, { id, ...data }]);
+      setActiveChildId(id);
+    }
+    setShowForm(false);
+    setEditingChild(null);
+  };
+
+  const deleteChild = (id) => {
+    const remaining = children.filter(c => c.id !== id);
+    setChildren(remaining);
+    if (activeChildId === id) setActiveChildId(remaining[0]?.id || null);
+    setShowForm(false);
+    setEditingChild(null);
+    const next = { ...menus };
+    delete next[id];
+    setMenus(next);
+  };
+
+  const getWeekLabel = () => {
+    if (weekOffset === 0) return "This Week";
+    if (weekOffset === 1) return "Next Week";
+    if (weekOffset === -1) return "Last Week";
+    return weekOffset > 0 ? `+${weekOffset} weeks` : `${weekOffset} weeks`;
+  };
+
+  const generateMenu = useCallback(async () => {
+    if (!child) return;
+    setLoading(true);
+    setMenus(prev => ({ ...prev, [child.id]: null }));
+    setError(null);
+    setActiveDay(null);
+    setPrepTips({});
+    let msgIdx = 0;
+    setLoadingMsg(LOADING_MESSAGES[0]);
+    const interval = setInterval(() => {
+      msgIdx = (msgIdx + 1) % LOADING_MESSAGES.length;
+      setLoadingMsg(LOADING_MESSAGES[msgIdx]);
+    }, 1800);
+
+    try {
+      const prof = getNutritionalProfile(ageMonths);
+      const prompt = `You are a pediatric nutrition expert and meal planner. Create a weekly meal plan for a baby/toddler named ${child.name} who is ${ageMonths} months old (born ${child.birthDate}), a ${child.gender}.
+
+NUTRITIONAL PROFILE FOR ${ageMonths} MONTHS:
+- Calories: ${prof.calories}
+- Texture: ${prof.texture}
+- Key nutrients: ${prof.keyNutrients}
+- Portion size: ${prof.portionNote}
+- Avoid: ${prof.avoidList}
+
+REQUIREMENTS:
+1. Create meals for all 7 days (Monday–Sunday), week offset ${weekOffset} from today
+2. Each day needs: morning snack (for daycare), afternoon snack (for daycare), and dinner (at home)
+3. Meals must be LARGELY PRE-PREPPABLE (batch cook on Sunday/Monday)
+4. Keep portions small — this child eats very small amounts, avoid waste by using the same ingredient across multiple meals in the week
+5. Variety of tastes AND textures within age-appropriate constraints
+6. Evolve complexity appropriately for ${ageMonths} months old
+
+Respond ONLY with a valid JSON object, no markdown, no preamble. Use this exact structure:
+{
+  "weekTheme": "short theme name e.g. 'Mediterranean Flavors Week'",
+  "prepDay": "Sunday",
+  "batchCookItems": ["item1", "item2", "item3"],
+  "days": [
+    {
+      "day": "Monday",
+      "morningSnack": { "name": "", "description": "", "ingredients": [], "prepNote": "" },
+      "afternoonSnack": { "name": "", "description": "", "ingredients": [], "prepNote": "" },
+      "dinner": { "name": "", "description": "", "ingredients": [], "prepNote": "", "familyAdaptation": "" }
+    }
+  ],
+  "nutritionHighlights": ["", "", ""],
+  "shoppingList": { "produce": [], "protein": [], "grains": [], "dairy": [], "pantry": [] }
+}`;
+
+      const data = await callClaude({
+        model: "claude-sonnet-4-6",
+        max_tokens: 4000,
+        messages: [{ role: "user", content: prompt }],
+      });
+
+      const text = data.content?.find(b => b.type === "text")?.text || "";
+      const clean = text.replace(/```json|```/g, "").trim();
+      const parsed = JSON.parse(clean);
+      setMenus(prev => ({ ...prev, [child.id]: parsed }));
+    } catch {
+      setError("Couldn't generate the menu. Please try again.");
+    } finally {
+      clearInterval(interval);
+      setLoading(false);
+    }
+  }, [child, ageMonths, weekOffset]);
+
+  const fetchPrepTips = async (day) => {
+    if (!menu) return;
+    const dayData = menu.days?.find(d => d.day === day);
+    if (!dayData) return;
+    setLoadingPrep(true);
+    setPrepTips(prev => ({ ...prev, [day]: null }));
+    try {
+      const prompt = `Give concise, practical meal prep tips for a parent preparing these meals for ${child.name}, a ${ageMonths}-month-old:
+Morning snack: ${dayData.morningSnack?.name} — ${dayData.morningSnack?.description}
+Afternoon snack: ${dayData.afternoonSnack?.name} — ${dayData.afternoonSnack?.description}
+Dinner: ${dayData.dinner?.name} — ${dayData.dinner?.description}
+
+Include: exact storage instructions, reheating tips, texture tips for this age (${ageMonths} months), and a 2-minute serving tip for daycare packing. Keep it short and scannable. Respond in plain text with short bullet points, no headers.`;
+
+      const data = await callClaude({
+        model: "claude-sonnet-4-6",
+        max_tokens: 600,
+        messages: [{ role: "user", content: prompt }],
+      });
+      const text = data.content?.find(b => b.type === "text")?.text || "";
+      setPrepTips(prev => ({ ...prev, [day]: text }));
+    } catch {
+      setPrepTips(prev => ({ ...prev, [day]: "Couldn't load prep tips. Try again." }));
+    } finally {
+      setLoadingPrep(false);
+    }
+  };
+
+  const handleDayClick = (day) => {
+    if (activeDay === day) {
+      setActiveDay(null);
+    } else {
+      setActiveDay(day);
+      if (!prepTips[day]) fetchPrepTips(day);
+    }
+  };
+
+  const mealColors = {
+    morningSnack: { bg: "#FFF7ED", border: "#FB923C", dot: "#EA580C", label: "Morning Snack" },
+    afternoonSnack: { bg: "#F0FDF4", border: "#4ADE80", dot: "#16A34A", label: "Afternoon Snack" },
+    dinner: { bg: "#EFF6FF", border: "#60A5FA", dot: "#2563EB", label: "Dinner" },
+  };
+
+  const usedColorIdxs = children.map(c => c.colorIdx ?? 0);
+
+  return (
+    <div style={{ fontFamily: "'Georgia', serif", background: "#FFFBF5", minHeight: "100vh", color: "#2C1810" }}>
+
+      {/* Header */}
+      <div style={{
+        background: `linear-gradient(135deg, ${accent}DD 0%, ${accent} 100%)`,
+        padding: "calc(env(safe-area-inset-top, 0px) + 28px) 24px 24px",
+        textAlign: "center",
+        transition: "background 0.4s",
+      }}>
+        <div style={{ fontSize: "40px", marginBottom: "6px" }}>
+          {child ? CHILD_EMOJIS[child.colorIdx ?? 0] : "🥕"}
+        </div>
+        <h1 style={{ margin: 0, fontSize: "26px", fontWeight: "700", color: "white", letterSpacing: "-0.5px" }}>
+          Little Bites
+        </h1>
+        <p style={{ margin: "3px 0 0", color: "rgba(255,255,255,0.85)", fontSize: "13px", fontFamily: "system-ui" }}>
+          Weekly meal planner · growing with your little one
+        </p>
+      </div>
+
+      {/* Child switcher bar */}
+      <div style={{
+        background: "white", borderBottom: "1px solid #F3E8D0",
+        padding: "12px 16px", overflowX: "auto",
+        WebkitOverflowScrolling: "touch",
+      }}>
+        <div style={{ display: "flex", gap: "8px", alignItems: "center", minWidth: "max-content" }}>
+          {children.map(c => {
+            const isActive = c.id === activeChildId;
+            const col = CHILD_COLORS[c.colorIdx ?? 0];
+            return (
+              <button
+                key={c.id}
+                onClick={() => switchChild(c.id)}
+                onLongPress={() => { setEditingChild(c); setShowForm(true); }}
+                style={{
+                  display: "flex", alignItems: "center", gap: "7px",
+                  padding: "7px 14px", borderRadius: "20px",
+                  background: isActive ? col : "#F5EDE4",
+                  border: `2px solid ${isActive ? col : "transparent"}`,
+                  color: isActive ? "white" : "#7C5C3E",
+                  fontFamily: "system-ui", fontWeight: "600", fontSize: "14px",
+                  cursor: "pointer", WebkitTapHighlightColor: "transparent",
+                  transition: "background 0.2s, color 0.2s",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                <span>{CHILD_EMOJIS[c.colorIdx ?? 0]}</span>
+                <span>{c.name}</span>
+                {isActive && (
+                  <span
+                    onClick={e => { e.stopPropagation(); setEditingChild(c); setShowForm(true); }}
+                    style={{ opacity: 0.7, fontSize: "12px", marginLeft: "2px" }}
+                  >✏️</span>
+                )}
+              </button>
+            );
+          })}
+          <button
+            onClick={() => { setEditingChild(null); setShowForm(true); }}
+            style={{
+              padding: "7px 14px", borderRadius: "20px",
+              background: "white", border: "2px dashed #DDB892",
+              color: "#9B7B5E", fontFamily: "system-ui", fontWeight: "600", fontSize: "14px",
+              cursor: "pointer", WebkitTapHighlightColor: "transparent",
+              whiteSpace: "nowrap",
+            }}
+          >
+            + Add child
+          </button>
+        </div>
+      </div>
+
+      {/* Age & controls */}
+      {child && (
+        <div style={{ background: "white", borderBottom: "1px solid #F3E8D0", padding: "14px 20px" }}>
+          <div style={{ maxWidth: "680px", margin: "0 auto" }}>
+
+            {/* Age pill + name */}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
+              <div>
+                <span style={{ fontSize: "12px", color: "#9B7B5E", fontFamily: "system-ui", textTransform: "uppercase", letterSpacing: "0.08em" }}>
+                  {child.name}
+                </span>
+                <div style={{ fontSize: "20px", fontWeight: "700", color: accent, marginTop: "1px" }}>
+                  {getAgeLabel(ageMonths)}
+                </div>
+              </div>
+              <div style={{ fontSize: "12px", fontFamily: "system-ui", color: "#9B7B5E", textAlign: "right" }}>
+                Born {new Date(child.birthDate + "T12:00:00").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}
+              </div>
+            </div>
+
+            {/* Nutrition snapshot */}
+            <div style={{
+              background: "#FFF7ED", borderRadius: "10px", padding: "10px 14px",
+              fontSize: "12px", fontFamily: "system-ui", color: "#7C4A1E",
+              display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px 14px",
+            }}>
+              <div><strong>Calories:</strong> {profile.calories}</div>
+              <div><strong>Texture:</strong> {profile.texture}</div>
+              <div><strong>Portion:</strong> {profile.portionNote}</div>
+              <div><strong>Focus:</strong> {profile.keyNutrients}</div>
+              <div style={{ gridColumn: "1/-1", color: "#9B3D3D" }}>
+                <strong>Avoid:</strong> {profile.avoidList}
+              </div>
+            </div>
+
+            {/* Week nav + generate */}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "12px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button onClick={() => { setWeekOffset(w => w - 1); setActiveDay(null); }} style={btnStyle("white", accent)}>← Prev</button>
+                <span style={{ fontFamily: "system-ui", fontWeight: "600", color: "#2C1810", fontSize: "14px" }}>
+                  {getWeekLabel()}
+                </span>
+                <button onClick={() => { setWeekOffset(w => w + 1); setActiveDay(null); }} style={btnStyle("white", accent)}>Next →</button>
+              </div>
+              <button
+                onClick={generateMenu}
+                disabled={loading}
+                style={{
+                  background: loading ? "#D4A89A" : accent,
+                  color: "white", border: "none", borderRadius: "8px",
+                  padding: "9px 16px", fontSize: "13px", fontWeight: "600",
+                  cursor: loading ? "not-allowed" : "pointer",
+                  fontFamily: "system-ui", transition: "background 0.2s",
+                  WebkitTapHighlightColor: "transparent", minHeight: "40px",
+                }}
+              >
+                {loading ? "Generating…" : menu ? "Regenerate ↺" : "Generate Menu ✦"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Content */}
+      <div style={{ maxWidth: "680px", margin: "0 auto", padding: "18px 16px 80px" }}>
+
+        {loading && (
+          <div style={{ textAlign: "center", padding: "60px 20px" }}>
+            <div style={{ fontSize: "40px", marginBottom: "14px" }}>
+              {child ? CHILD_EMOJIS[child.colorIdx ?? 0] : "🥕"}
+            </div>
+            <div style={{ fontFamily: "system-ui", color: "#9B7B5E", fontSize: "15px", fontStyle: "italic" }}>
+              {loadingMsg}
+            </div>
+            <div style={{ width: "120px", height: "3px", background: "#F3E8D0", margin: "18px auto 0", borderRadius: "2px", overflow: "hidden" }}>
+              <div style={{ width: "60%", height: "100%", background: accent, borderRadius: "2px", animation: "slide 1.4s ease-in-out infinite" }} />
+            </div>
+            <style>{`@keyframes slide { 0%{transform:translateX(-100%)} 100%{transform:translateX(250%)} }`}</style>
+          </div>
+        )}
+
+        {error && (
+          <div style={{ background: "#FFF1F1", border: "1px solid #FCA5A5", borderRadius: "10px", padding: "16px", color: "#9B1C1C", fontFamily: "system-ui", textAlign: "center" }}>
+            {error}
+          </div>
+        )}
+
+        {!loading && !menu && !error && child && (
+          <div style={{ textAlign: "center", padding: "60px 20px" }}>
+            <div style={{ fontSize: "52px", marginBottom: "14px" }}>🍽️</div>
+            <p style={{ fontFamily: "system-ui", color: "#9B7B5E", fontSize: "15px", maxWidth: "280px", margin: "0 auto", lineHeight: "1.5" }}>
+              Generate a nutritious, pre-preppable week of meals for <strong>{child.name}</strong> at {getAgeLabel(ageMonths)}.
+            </p>
+          </div>
+        )}
+
+        {menu && !loading && (
+          <>
+            {/* Week summary */}
+            <div style={{ background: "white", border: "1px solid #F3E8D0", borderRadius: "12px", padding: "16px 18px", marginBottom: "14px" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+                <div>
+                  <div style={{ fontSize: "11px", color: "#9B7B5E", fontFamily: "system-ui", textTransform: "uppercase", letterSpacing: "0.08em" }}>Week theme</div>
+                  <div style={{ fontSize: "19px", fontWeight: "700", color: accent, marginTop: "2px" }}>{menu.weekTheme}</div>
+                </div>
+                <div style={{ fontSize: "12px", fontFamily: "system-ui", color: "#7C4A1E" }}>
+                  <strong>Prep day:</strong> {menu.prepDay}
+                </div>
+              </div>
+
+              <div style={{ marginTop: "12px" }}>
+                <div style={{ fontSize: "11px", color: "#9B7B5E", fontFamily: "system-ui", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.08em" }}>
+                  Batch cook once, use all week
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                  {menu.batchCookItems?.map((item, i) => (
+                    <span key={i} style={{ background: "#FFF7ED", border: "1px solid #FBD0A0", color: "#92400E", borderRadius: "20px", padding: "3px 10px", fontSize: "12px", fontFamily: "system-ui" }}>
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {menu.nutritionHighlights && (
+                <div style={{ marginTop: "10px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                  {menu.nutritionHighlights.map((h, i) => (
+                    <span key={i} style={{ background: "#F0FDF4", border: "1px solid #86EFAC", color: "#166534", borderRadius: "20px", padding: "3px 10px", fontSize: "12px", fontFamily: "system-ui" }}>
+                      ✓ {h}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Day cards */}
+            {menu.days?.map(day => (
+              <div key={day.day} style={{
+                background: "white",
+                border: `1px solid ${activeDay === day.day ? accent : "#F3E8D0"}`,
+                borderRadius: "12px", marginBottom: "10px",
+                boxShadow: activeDay === day.day ? `0 0 0 2px ${accent}33` : "none",
+                transition: "box-shadow 0.2s, border-color 0.2s",
+                overflow: "hidden",
+              }}>
+                <button
+                  onClick={() => handleDayClick(day.day)}
+                  style={{
+                    width: "100%", padding: "16px 18px", background: "none", border: "none",
+                    display: "flex", alignItems: "center", justifyContent: "space-between",
+                    cursor: "pointer", textAlign: "left", WebkitTapHighlightColor: "transparent", minHeight: "56px",
+                  }}
+                >
+                  <span style={{ fontWeight: "700", fontSize: "16px", color: "#2C1810", fontFamily: "Georgia, serif" }}>
+                    {day.day}
+                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                    <span style={{ fontSize: "11px", fontFamily: "system-ui", color: "#9B7B5E", maxWidth: "170px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {day.morningSnack?.name} · {day.dinner?.name}
+                    </span>
+                    <span style={{ color: accent, fontSize: "15px", flexShrink: 0 }}>
+                      {activeDay === day.day ? "▲" : "▼"}
+                    </span>
+                  </div>
+                </button>
+
+                {activeDay === day.day && (
+                  <div style={{ padding: "0 14px 14px" }}>
+                    {["morningSnack", "afternoonSnack", "dinner"].map(type => {
+                      const meal = day[type];
+                      if (!meal) return null;
+                      const c = mealColors[type];
+                      return (
+                        <div key={type} style={{ background: c.bg, border: `1px solid ${c.border}`, borderRadius: "10px", padding: "12px 14px", marginBottom: "10px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "6px" }}>
+                            <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: c.dot, display: "inline-block", flexShrink: 0 }} />
+                            <span style={{ fontSize: "11px", fontFamily: "system-ui", fontWeight: "700", color: c.dot, textTransform: "uppercase", letterSpacing: "0.08em" }}>
+                              {c.label}
+                            </span>
+                          </div>
+                          <div style={{ fontWeight: "700", fontSize: "15px", marginBottom: "4px" }}>{meal.name}</div>
+                          <div style={{ fontSize: "13px", fontFamily: "system-ui", color: "#5C4033", marginBottom: "8px" }}>{meal.description}</div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "5px", marginBottom: "8px" }}>
+                            {meal.ingredients?.map((ing, i) => (
+                              <span key={i} style={{ background: "white", border: `1px solid ${c.border}`, borderRadius: "12px", padding: "2px 8px", fontSize: "11px", fontFamily: "system-ui", color: "#4B2E1E" }}>
+                                {ing}
+                              </span>
+                            ))}
+                          </div>
+                          <div style={{ fontSize: "12px", fontFamily: "system-ui", color: "#7C5C3E", fontStyle: "italic" }}>🕐 {meal.prepNote}</div>
+                          {type === "dinner" && meal.familyAdaptation && (
+                            <div style={{ marginTop: "8px", background: "#EEF2FF", borderRadius: "6px", padding: "6px 10px", fontSize: "12px", fontFamily: "system-ui", color: "#3730A3" }}>
+                              👨‍👩‍👦 <strong>Family table:</strong> {meal.familyAdaptation}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    <div style={{ background: "#FFFBF5", border: "1px dashed #DDB892", borderRadius: "10px", padding: "12px 14px" }}>
+                      <div style={{ fontSize: "12px", fontFamily: "system-ui", fontWeight: "700", color: "#92400E", marginBottom: "8px" }}>
+                        📋 PREP TIPS FOR {day.day.toUpperCase()}
+                      </div>
+                      {loadingPrep && !prepTips[day.day] ? (
+                        <div style={{ fontSize: "13px", fontFamily: "system-ui", color: "#9B7B5E", fontStyle: "italic" }}>Loading tips…</div>
+                      ) : prepTips[day.day] ? (
+                        <div style={{ fontSize: "13px", fontFamily: "system-ui", color: "#5C4033", lineHeight: "1.6", whiteSpace: "pre-line" }}>
+                          {prepTips[day.day]}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {/* Shopping list */}
+            {menu.shoppingList && (
+              <div style={{ background: "white", border: "1px solid #F3E8D0", borderRadius: "12px", padding: "16px 18px", marginTop: "8px" }}>
+                <div style={{ fontWeight: "700", fontSize: "16px", marginBottom: "14px", color: accent }}>🛒 Shopping List</div>
+                {Object.entries(menu.shoppingList).map(([cat, items]) =>
+                  items?.length > 0 ? (
+                    <div key={cat} style={{ marginBottom: "10px" }}>
+                      <div style={{ fontSize: "11px", fontFamily: "system-ui", fontWeight: "700", color: "#9B7B5E", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: "5px" }}>{cat}</div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "5px" }}>
+                        {items.map((item, i) => (
+                          <span key={i} style={{ background: "#FFF7ED", border: "1px solid #FBD0A0", borderRadius: "12px", padding: "3px 10px", fontSize: "12px", fontFamily: "system-ui", color: "#7C4A1E" }}>
+                            {item}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Child form modal */}
+      {showForm && (
+        <ChildForm
+          existing={editingChild}
+          onSave={saveChild}
+          onCancel={() => { setShowForm(false); setEditingChild(null); }}
+          onDelete={deleteChild}
+          usedColorIdxs={usedColorIdxs}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── Shared styles ───────────────────────────────────────────────────────────
+
+function btnStyle(bg, color) {
+  return {
+    background: bg, color, border: `1.5px solid ${color}`,
+    borderRadius: "7px", padding: "8px 13px",
+    fontSize: "13px", fontWeight: "600", cursor: "pointer",
+    fontFamily: "system-ui", WebkitTapHighlightColor: "transparent",
+    minHeight: "40px",
+  };
+}
+
+const labelStyle = {
+  display: "block", fontSize: "12px", fontFamily: "system-ui",
+  fontWeight: "700", color: "#7C5C3E", textTransform: "uppercase",
+  letterSpacing: "0.08em", marginBottom: "6px",
+};
+
+const inputStyle = {
+  width: "100%", padding: "10px 12px", borderRadius: "8px",
+  border: "1.5px solid #E8D5C0", fontFamily: "system-ui", fontSize: "15px",
+  color: "#2C1810", background: "white", marginBottom: "16px",
+  boxSizing: "border-box", outline: "none",
+};
